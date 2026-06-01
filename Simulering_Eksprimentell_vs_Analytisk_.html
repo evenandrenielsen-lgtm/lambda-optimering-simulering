@@ -1,0 +1,327 @@
+<!DOCTYPE html>
+<html lang="no">
+<head>
+  <meta charset="UTF-8" />
+  <title>Eksperimentell vs analytisk m(t)</title>
+  <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+  <script src="https://cdn.plot.ly/plotly-2.35.2.min.js"></script>
+  <style>
+    body { font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; margin: 24px; background: #ffffff; color: #111; }
+    .container { max-width: 1100px; margin: auto; }
+    .panel { border: 1px solid #ddd; border-radius: 12px; padding: 16px; margin: 16px 0; background: #fafafa; }
+    .controls { display: grid; grid-template-columns: 130px 1fr 120px; gap: 12px; align-items: center; }
+    input[type="range"] { width: 100%; }
+    input[type="number"] { width: 140px; padding: 5px; }
+    .row { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; margin-bottom: 10px; }
+    .status { color: #555; margin-top: 8px; }
+    button { padding: 8px 12px; border: 1px solid #bbb; border-radius: 8px; background: #f7f7f7; cursor: pointer; }
+    button:hover { background: #eeeeee; }
+    #plotRow { display: flex; gap: 16px; align-items: stretch; }
+    #plot { flex: 1; min-width: 0; height: 620px; }
+    #hoverInfo {
+      width: 260px;
+      border: 1px solid #ddd;
+      border-radius: 10px;
+      background: #fafafa;
+      padding: 14px;
+      font-size: 14px;
+      align-self: flex-start;
+      position: sticky;
+      top: 16px;
+    }
+    #hoverInfo h4 { margin: 0 0 10px 0; font-size: 16px; }
+    #hoverInfo .muted { color: #666; }
+    #hoverInfo .valueRow {
+      display: grid;
+      grid-template-columns: 1fr auto;
+      gap: 10px;
+      margin: 8px 0;
+      align-items: baseline;
+    }
+    #hoverInfo .labelLine {
+      display: inline-block;
+      width: 22px;
+      border-top: 3px solid #1f77b4;
+      margin-right: 7px;
+      vertical-align: middle;
+    }
+    #hoverInfo .labelLine.orange { border-top-color: #ff7f0e; }
+    #hoverInfo .num { font-variant-numeric: tabular-nums; font-weight: 600; }
+    #plot { width: 100%; height: 620px; }
+    code { background: #f2f2f2; padding: 1px 5px; border-radius: 4px; }
+  </style>
+</head>
+<body>
+<div class="container">
+  <h1>Eksperimentell vs analytisk m(t)</h1>
+
+  <div class="panel">
+    <p>
+      Velg Excel-filen <code>Sammenlikning eksperimentell og analytisk m(t).xlsx</code>.
+      Filen leses lokalt i nettleseren. Den må ha kolonnene <code>Tid (s)</code> og <code>Masse (g)</code>.
+    </p>
+    <div class="row">
+      <input id="fileInput" type="file" accept=".xlsx,.xls" />
+      <button id="resetBtn">Nullstill parametere</button>
+    </div>
+    <div id="status" class="status">Ingen fil lastet inn ennå.</div>
+  </div>
+
+  <div class="panel">
+    <h3>Parametere for analytisk funksjon</h3>
+
+    <div class="controls">
+      <label for="t0">t₀</label>
+      <input id="t0" type="range" min="0" max="1000000" step="1" value="0">
+      <input id="t0Num" type="number" step="1" value="0">
+
+      <label for="ttopp">t<sub>topp</sub></label>
+      <input id="ttopp" type="range" min="1" max="1000000" step="1" value="1313">
+      <input id="ttoppNum" type="number" step="1" value="1313">
+
+      <label for="m0">m₀</label>
+      <input id="m0" type="range" min="0" max="200" step="0.1" value="0">
+      <input id="m0Num" type="number" step="0.1" value="0">
+
+      <label for="mtopp">m<sub>topp</sub></label>
+      <input id="mtopp" type="range" min="0" max="250" step="0.1" value="110.9">
+      <input id="mtoppNum" type="number" step="0.1" value="110.9">
+
+      <label for="lambda">λ</label>
+      <input id="lambda" type="range" min="0" max="0.005" step="0.00000001" value="0.000005">
+      <input id="lambdaNum" type="number" step="0.00000001" value="0.000005">
+    </div>
+  </div>
+
+  <div id="plotRow">
+    <div id="plot"></div>
+    <div id="hoverInfo">
+      <h4>Verdier ved peker</h4>
+      <div class="muted">Hold musepekeren over grafen.</div>
+    </div>
+  </div>
+</div>
+
+<script>
+  let tid = [];
+  let masseEksperimentell = [];
+
+  const defaults = { t0: 0, ttopp: 1313, m0: 0, mtopp: 110.9, lambda: 0.000005 };
+  const ids = ["t0", "ttopp", "m0", "mtopp", "lambda"];
+  const statusEl = document.getElementById("status");
+  const hoverInfoEl = document.getElementById("hoverInfo");
+
+  function formatNumber(value, digits = 4) {
+    if (!Number.isFinite(value)) return "";
+    return Number(value).toLocaleString("no-NO", { maximumFractionDigits: digits });
+  }
+
+  function updateHoverInfo(tValue, expValue, analyticValue) {
+    hoverInfoEl.innerHTML = `
+      <h4>Verdier ved peker</h4>
+      <div class="valueRow"><span>t</span><span class="num">${formatNumber(tValue, 3)} s</span></div>
+      <hr>
+      <div class="valueRow">
+        <span><span class="labelLine"></span>Eksperimentell m(t)</span>
+        <span class="num">${formatNumber(expValue, 5)} g</span>
+      </div>
+      <div class="valueRow">
+        <span><span class="labelLine orange"></span>Analytisk m(t)</span>
+        <span class="num">${formatNumber(analyticValue, 5)} g</span>
+      </div>
+      <div class="valueRow">
+        <span>Forskjell</span>
+        <span class="num">${formatNumber(analyticValue - expValue, 5)} g</span>
+      </div>
+    `;
+  }
+
+  function parseNumber(value) {
+    return Number(String(value).replace(",", "."));
+  }
+
+  function arrayMax(values) {
+    let maxValue = -Infinity;
+    for (let i = 0; i < values.length; i++) {
+      if (values[i] > maxValue) maxValue = values[i];
+    }
+    return maxValue;
+  }
+
+  function arrayMin(values) {
+    let minValue = Infinity;
+    for (let i = 0; i < values.length; i++) {
+      if (values[i] < minValue) minValue = values[i];
+    }
+    return minValue;
+  }
+
+  function getParams() {
+    let p = {
+      t0: parseNumber(document.getElementById("t0").value),
+      ttopp: parseNumber(document.getElementById("ttopp").value),
+      m0: parseNumber(document.getElementById("m0").value),
+      mtopp: parseNumber(document.getElementById("mtopp").value),
+      lambda: parseNumber(document.getElementById("lambda").value)
+    };
+
+    if (p.ttopp <= p.t0) {
+      p.ttopp = p.t0 + 1;
+      setValue("ttopp", p.ttopp);
+    }
+    return p;
+  }
+
+  function mAnalytisk(t, p) {
+    if (t <= p.ttopp) {
+      return ((p.mtopp - p.m0) / (p.ttopp - p.t0)) * (t - p.t0) + p.m0;
+    }
+    return p.m0 + (p.mtopp - p.m0) * Math.exp(-p.lambda * (t - p.ttopp));
+  }
+
+  function setValue(id, value) {
+    document.getElementById(id).value = value;
+    document.getElementById(id + "Num").value = value;
+  }
+
+  function setupLinkedInputs(id) {
+    const slider = document.getElementById(id);
+    const number = document.getElementById(id + "Num");
+
+    slider.addEventListener("input", () => {
+      number.value = slider.value;
+      updatePlot();
+    });
+
+    number.addEventListener("input", () => {
+      const parsed = parseNumber(number.value);
+      if (Number.isFinite(parsed)) {
+        slider.value = parsed;
+      }
+      updatePlot();
+    });
+
+    number.addEventListener("change", () => {
+      const parsed = parseNumber(number.value);
+      if (Number.isFinite(parsed)) {
+        number.value = parsed;
+        slider.value = parsed;
+      }
+      updatePlot();
+    });
+  }
+
+  ids.forEach(setupLinkedInputs);
+
+  document.getElementById("resetBtn").addEventListener("click", () => {
+    for (const id of ids) setValue(id, defaults[id]);
+    updatePlot();
+  });
+
+  document.getElementById("fileInput").addEventListener("change", async (event) => {
+    const file = event.target.files[0];
+    if (!file) return;
+
+    try {
+      const buffer = await file.arrayBuffer();
+      const workbook = XLSX.read(buffer, { type: "array" });
+      const sheetName = workbook.SheetNames.includes("Sheet1") ? "Sheet1" : workbook.SheetNames[0];
+      const worksheet = workbook.Sheets[sheetName];
+      const rows = XLSX.utils.sheet_to_json(worksheet, { defval: null });
+
+      const clean = rows
+        .map(row => ({ t: Number(row["Tid (s)"]), m: Number(row["Masse (g)"]) }))
+        .filter(row => Number.isFinite(row.t) && Number.isFinite(row.m));
+
+      if (clean.length === 0) {
+        statusEl.textContent = "Fant ingen gyldige rader. Sjekk at kolonnene heter nøyaktig 'Tid (s)' og 'Masse (g)'.";
+        return;
+      }
+
+      tid = clean.map(row => row.t);
+      masseEksperimentell = clean.map(row => row.m);
+
+      const maxTid = arrayMax(tid);
+      const maxMasse = arrayMax(masseEksperimentell);
+
+      document.getElementById("t0").max = Math.ceil(Math.max(maxTid * 1.2, 1000000));
+      document.getElementById("ttopp").max = Math.ceil(Math.max(maxTid * 1.2, 1000000));
+      document.getElementById("m0").max = Math.ceil(maxMasse * 1.5);
+      document.getElementById("mtopp").max = Math.ceil(maxMasse * 1.5);
+
+      statusEl.textContent = `Leste ${clean.length} datapunkter fra arket '${sheetName}'. Tid: ${arrayMin(tid)} til ${arrayMax(tid)} s.`;
+      updatePlot();
+    } catch (error) {
+      statusEl.textContent = "Kunne ikke lese Excel-filen: " + error.message;
+    }
+  });
+
+  function updatePlot() {
+    const p = getParams();
+
+    if (tid.length === 0) {
+      Plotly.newPlot("plot", [], {
+        title: "Last inn Excel-fil for å vise graf",
+        xaxis: { title: "Tid (s)" },
+        yaxis: { title: "Masse (g)" }
+      });
+      return;
+    }
+
+    const mAnalytiskVerdier = tid.map(t => mAnalytisk(t, p));
+
+    const expTrace = {
+      x: tid,
+      y: masseEksperimentell,
+      mode: "lines",
+      name: "Eksperimentell m(t)",
+      hoverinfo: "none"
+    };
+
+    const analytiskTrace = {
+      x: tid,
+      y: mAnalytiskVerdier,
+      mode: "lines",
+      name: "Analytisk m(t)",
+      hoverinfo: "none"
+    };
+
+    const layout = {
+      title: `Eksperimentell vs analytisk m(t) | t₀=${p.t0}, tₜₒₚₚ=${p.ttopp}, m₀=${p.m0}, mₜₒₚₚ=${p.mtopp}, λ=${p.lambda}`,
+      xaxis: { title: "Tid (s)" },
+      yaxis: { title: "Masse (g)" },
+      hovermode: "x unified",
+      margin: { t: 70, r: 30, b: 60, l: 70 },
+      shapes: [{
+        type: "line",
+        x0: p.ttopp,
+        x1: p.ttopp,
+        y0: 0,
+        y1: 1,
+        yref: "paper",
+        line: { dash: "dash", width: 1 }
+      }]
+    };
+
+    Plotly.react("plot", [expTrace, analytiskTrace], layout, { responsive: true }).then(() => {
+      const plotEl = document.getElementById("plot");
+
+      plotEl.removeAllListeners && plotEl.removeAllListeners("plotly_hover");
+
+      plotEl.on("plotly_hover", (eventData) => {
+        if (!eventData || !eventData.points || eventData.points.length === 0) return;
+
+        const pointIndex = eventData.points[0].pointIndex;
+        const tValue = tid[pointIndex];
+        const expValue = masseEksperimentell[pointIndex];
+        const analyticValue = mAnalytiskVerdier[pointIndex];
+
+        updateHoverInfo(tValue, expValue, analyticValue);
+      });
+    });
+  }
+
+  updatePlot();
+</script>
+</body>
+</html>
